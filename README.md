@@ -1,6 +1,6 @@
 # Aidge Export Torch Script
 
-Export an Aidge `GraphView` as a readable, standalone PyTorch model. The export directory contains `model.py` and `main.py`, plus `weights.pt` for weights and constants and `example_inputs.pt` if examples were supplied. Generated programs require Python and PyTorch. Install Aidge in the environment that performs the export.
+Export an Aidge `GraphView` as a readable, standalone PyTorch model. The export directory contains `model.py` and `main.py`, plus `weights.pt` for tensors from Aidge `Producer` nodes and `example_inputs.pt` if examples were supplied. Generated programs require Python and PyTorch. Install Aidge in the environment that performs the export.
 
 ## Install
 
@@ -46,7 +46,7 @@ with torch.inference_mode():
     (scores,) = model(torch.ones(4, 3))
 ```
 
-Outputs always use a tuple in graph output order. Frozen weights and constants are PyTorch buffers and move with `Model.to(device)`. Supply tensors with the layout and dtype expected by the graph. Supported models can vary dimensions such as batch size at runtime when the operators and weights allow it.
+Outputs always use a tuple in graph output order. Tensors from Aidge `Producer` nodes, including weights, biases and other fixed values, are registered as PyTorch buffers under `model.producers` and move with `Model.to(device)`. Supply tensors with the layout and dtype expected by the graph. Supported models can vary dimensions such as batch size at runtime when the operators and weights allow it.
 
 ## Trace generated code to the Aidge graph
 
@@ -81,7 +81,7 @@ The exporter supports 66 Aidge operator types.
 | `LeakyReLU`, `LogSoftmax`, `ReLU`, `Sigmoid`, `Softmax` | Activations with configured slope or axis where applicable |
 | `Cast` | Bool, float16/32/64, int8/16/32/64, uint8 and uint64 |
 | `Split` | Explicit section sizes in the operator attributes |
-| `Producer` | Materialized weights and constants |
+| `Producer` | Materialized tensors from Aidge `Producer` nodes |
 
 Resize currently rejects cubic interpolation, ROI, antialiasing and `exclude_outside`.
 
@@ -143,7 +143,7 @@ Replace calls using `export_folder_path` with the positional or keyword `output_
 | `Not` | `torch.logical_not` | Direct | |
 | `Pad` | `torch.nn.functional.pad` / `Tensor.index_select` | Adapted / composed | Constant mode reorders the pad pairs for `F.pad`. Edge and reflect modes build per-axis indices with `torch.arange` and adjust them before `index_select`. |
 | `Pow` | `torch.pow` | Direct | |
-| `Producer` | `Module.register_buffer` | Stored tensor | Loads the saved tensor into a buffer at model construction and reads that buffer in `forward()`. |
+| `Producer` | `Module.register_buffer` | Stored tensor | Registers the saved tensor under `self.producers` at model construction and reads that buffer in `forward()`. |
 | `ReLU` | `torch.relu` | Direct | |
 | `Reciprocal` | `torch.reciprocal` | Direct | |
 | `Reshape` | `Tensor.reshape` | Adapted | Reads the shape from an attribute or tensor. With `allow_zero=False`, replaces zeros with the corresponding runtime input dimensions. |

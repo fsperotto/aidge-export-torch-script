@@ -30,11 +30,11 @@ class Model(torch.nn.Module):
 {% if weights %}
     def __init__(self):
         super().__init__()
-        self.constants = torch.nn.Module()
+        self.producers = torch.nn.Module()
         path = Path(__file__).with_name("weights.pt")
         tensors = torch.load(path, map_location="cpu", weights_only=True)
         for name in {{ weights.keys() | list | repr }}:
-            self.constants.register_buffer(name, tensors[name])
+            self.producers.register_buffer(name, tensors[name])
 
 {% endif %}
     def forward(self{% for name in inputs %}, {{ name }}{% endfor %}):

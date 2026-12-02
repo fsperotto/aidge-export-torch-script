@@ -124,7 +124,7 @@ def _plan(graph, torch):
             if kind == "Producer":
                 _dtype(op.get_output(0))
                 weights[f"tensor_{name}"] = _as_tensor(op.get_output(0), torch)
-                code = f"{name} = self.constants.tensor_{name}"
+                code = f"{name} = self.producers.tensor_{name}"
             else:
                 layouts = {
                     "Conv1D": "ncw", "Conv2D": "nchw", "Conv3D": "ncdhw",
