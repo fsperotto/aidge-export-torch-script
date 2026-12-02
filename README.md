@@ -90,3 +90,76 @@ Resize currently rejects cubic interpolation, ROI, antialiasing and `exclude_out
 ## Migration from the prototype
 
 Replace calls using `export_folder_path` with the positional or keyword `output_dir`. Replace `default_input_values` and `input_dtype` with typed tensors passed through `example_inputs`. Import `Model` from `model.py` in place of importing the prototype's generated `forward.py` function.
+
+## Aidge-to-PyTorch operator mapping
+
+**Direct** means the exporter passes the ordered Aidge operands to one PyTorch call. **Adapted** means it translates attributes, arguments, or conventions. **Composed** means it combines operations or adds processing around the PyTorch call. This table describes the generated source. The supported configurations are listed above.
+
+| Aidge operator | Emitted PyTorch | Translation | Details |
+| --- | --- | --- | --- |
+| `Abs` | `torch.abs` | Direct | |
+| `Acos` | `torch.acos` | Direct | |
+| `Acosh` | `torch.acosh` | Direct | |
+| `Add` | `torch.add` | Direct | |
+| `And` | `torch.logical_and` | Direct | |
+| `Asin` | `torch.asin` | Direct | |
+| `Asinh` | `torch.asinh` | Direct | |
+| `Atan` | `torch.atan` | Direct | |
+| `Atanh` | `torch.atanh` | Direct | |
+| `AvgPooling2D` | `torch.nn.functional.avg_pool2d` | Adapted | Maps `kernel_dims`, `stride_dims`, and `ceil_mode` to `kernel_size`, `stride`, and `ceil_mode`. |
+| `BatchNorm2D` | `torch.nn.functional.batch_norm` | Adapted | Reorders inputs to `(x, mean, variance, scale, shift)` and passes `epsilon` as `eps`. Uses inference mode with stored statistics. |
+| `Cast` | `Tensor.to(dtype=...)` | Adapted | Maps the Aidge target dtype to the corresponding Torch dtype. |
+| `Ceil` | `torch.ceil` | Direct | |
+| `Clip` | `torch.clamp` | Adapted | Uses scalar `min` and `max` from attributes or extracts connected bounds with `Tensor.item()`. |
+| `Concat` | `torch.cat` | Adapted | Packs the ordered operands into a list and passes Aidge `axis` as `dim`. |
+| `Conv1D` | `torch.nn.functional.conv1d` | Adapted | Passes the input, weights and optional bias. Maps `stride_dims` and `dilation_dims` to `stride` and `dilation`. |
+| `Conv2D` | `torch.nn.functional.conv2d` | Adapted | Passes the input, weights and optional bias. Maps `stride_dims` and `dilation_dims` to `stride` and `dilation`. |
+| `Conv3D` | `torch.nn.functional.conv3d` | Adapted | Passes the input, weights and optional bias. Maps `stride_dims` and `dilation_dims` to `stride` and `dilation`. |
+| `Cos` | `torch.cos` | Direct | |
+| `Cosh` | `torch.cosh` | Direct | |
+| `Div` | `torch.div` | Direct | |
+| `Equal` | `torch.eq` | Direct | |
+| `Erf` | `torch.erf` | Direct | |
+| `Exp` | `torch.exp` | Direct | |
+| `FC` | `torch.nn.functional.linear` | Direct | |
+| `Flatten` | `Tensor.reshape` | Adapted | Normalizes the split axis and uses `math.prod` on the runtime dimensions on each side to form a two-dimensional shape. |
+| `Floor` | `torch.floor` | Direct | |
+| `Gather` | `Tensor indexing` | Adapted | Normalizes the axis and uses a `torch.long` index tensor at that axis. Attribute indices are materialized with `torch.tensor` and reshaped to `gathered_shape`. |
+| `Greater` | `torch.gt` | Direct | |
+| `GreaterOrEqual` | `torch.ge` | Direct | |
+| `Identity` | `Python assignment` | Alias | Reuses the input tensor directly. |
+| `LeakyReLU` | `torch.nn.functional.leaky_relu` | Adapted | Passes the Aidge `negative_slope`. |
+| `Less` | `torch.lt` | Direct | |
+| `LessOrEqual` | `torch.le` | Direct | |
+| `Ln` | `torch.log` | Direct | |
+| `LogSoftmax` | `torch.log_softmax` | Adapted | Passes Aidge `axis` as `dim`. |
+| `MatMul` | `torch.matmul` | Direct | |
+| `Max` | `torch.maximum` | Composed | Applies pairwise elementwise maxima in operand order. |
+| `MaxPooling2D` | `torch.nn.functional.max_pool2d` | Adapted / composed | Maps kernel size, stride, dilation and ceiling mode. If indices are used, requests them and adds the batch/channel plane offset to produce full-input row-major indices. |
+| `Min` | `torch.minimum` | Composed | Applies pairwise elementwise minima in operand order. |
+| `Mod` | `torch.fmod` / `torch.remainder` | Adapted | Selects `torch.fmod` when `fmod=True`, otherwise `torch.remainder` for integer inputs. |
+| `Mul` | `torch.mul` | Direct | |
+| `Neg` | `torch.neg` | Direct | |
+| `Not` | `torch.logical_not` | Direct | |
+| `Pad` | `torch.nn.functional.pad` / `Tensor.index_select` | Adapted / composed | Constant mode reorders the pad pairs for `F.pad`. Edge and reflect modes build per-axis indices with `torch.arange` and adjust them before `index_select`. |
+| `Pow` | `torch.pow` | Direct | |
+| `Producer` | `Module.register_buffer` | Stored tensor | Loads the saved tensor into a buffer at model construction and reads that buffer in `forward()`. |
+| `ReLU` | `torch.relu` | Direct | |
+| `Reciprocal` | `torch.reciprocal` | Direct | |
+| `Reshape` | `Tensor.reshape` | Adapted | Reads the shape from an attribute or tensor. With `allow_zero=False`, replaces zeros with the corresponding runtime input dimensions. |
+| `Resize` | `torch.nn.functional.interpolate` / `Tensor.index_select` | Adapted / composed | Linear modes select linear, bilinear, or trilinear interpolation and set `align_corners`. Nearest modes build source coordinates per axis, apply the selected rounding and edge clamping, then use `index_select`. |
+| `Shape` | `Tensor.shape → torch.tensor` | Composed | Slices runtime dimensions using Aidge's inclusive end axis and packs them into an `int64` tensor on the input device. |
+| `Sigmoid` | `torch.sigmoid` | Direct | |
+| `Sign` | `torch.sign` | Direct | |
+| `Sin` | `torch.sin` | Direct | |
+| `Sinh` | `torch.sinh` | Direct | |
+| `Softmax` | `torch.softmax` | Adapted | Passes Aidge `axis` as `dim`. |
+| `Split` | `torch.split` | Adapted | Passes the explicit section sizes and Aidge `axis` as `dim`, then unpacks the returned tensors in port order. |
+| `Sqrt` | `torch.sqrt` | Direct | |
+| `Squeeze` | `Tensor.squeeze` | Adapted | Reads axes from attributes or a connected tensor. An empty axis list squeezes all singleton dimensions. |
+| `Sub` | `torch.sub` | Direct | |
+| `Tan` | `torch.tan` | Direct | |
+| `Tanh` | `torch.tanh` | Direct | |
+| `Transpose` | `Tensor.permute` | Adapted | Passes the full Aidge `output_dims_order` permutation. |
+| `Unsqueeze` | `Tensor.unsqueeze` | Composed | Reads the axes, normalizes negative axes against the output rank, sorts them, then inserts dimensions sequentially. |
+| `Where` | `torch.where` | Direct | |
