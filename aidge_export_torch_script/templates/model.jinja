@@ -25,6 +25,7 @@ def _max_pool2d(x, kernel_size, *, stride, dilation, ceil_mode):
 {% endif %}
 
 
+{% include "operator_helpers.jinja" %}
 class Model(torch.nn.Module):
 {% if weights %}
     def __init__(self):

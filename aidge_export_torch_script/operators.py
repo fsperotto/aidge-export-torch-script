@@ -1,6 +1,33 @@
 """Translate Aidge operator attributes and ordered operands into Torch source."""
 
+import numpy as np
+
 DIRECT = {
+    "Acos": "torch.acos",
+    "Acosh": "torch.acosh",
+    "And": "torch.logical_and",
+    "Asin": "torch.asin",
+    "Asinh": "torch.asinh",
+    "Atan": "torch.atan",
+    "Atanh": "torch.atanh",
+    "Ceil": "torch.ceil",
+    "Cos": "torch.cos",
+    "Cosh": "torch.cosh",
+    "Equal": "torch.eq",
+    "Erf": "torch.erf",
+    "Floor": "torch.floor",
+    "Greater": "torch.gt",
+    "GreaterOrEqual": "torch.ge",
+    "Less": "torch.lt",
+    "LessOrEqual": "torch.le",
+    "Not": "torch.logical_not",
+    "Pow": "torch.pow",
+    "Reciprocal": "torch.reciprocal",
+    "Sign": "torch.sign",
+    "Sin": "torch.sin",
+    "Sinh": "torch.sinh",
+    "Tan": "torch.tan",
+    "Where": "torch.where",
     "Abs": "torch.abs",
     "Add": "torch.add",
     "Div": "torch.div",
@@ -28,6 +55,7 @@ TORCH_DTYPES = {
     "int32": "int32",
     "int64": "int64",
     "uint8": "uint8",
+    "uint64": "uint64",
 }
 
 
@@ -42,7 +70,7 @@ def _extreme(kind, args, attrs, outputs):
 
 def _conv(kind, args, attrs, outputs):
     return (
-        f"F.conv2d({', '.join(args)}, stride={attrs['stride_dims']!r}, "
+        f"F.conv{kind[-2:].lower()}({', '.join(args)}, stride={attrs['stride_dims']!r}, "
         f"dilation={attrs['dilation_dims']!r})"
     )
 
@@ -81,7 +109,103 @@ def _split(kind, args, attrs, outputs):
     return f"torch.split({args[0]}, {sizes!r}, dim={attrs['axis']!r})"
 
 
+def _batch_norm(kind, args, attrs, outputs):
+    if attrs["training_mode"]:
+        raise ValueError("only inference BatchNorm is supported")
+    x, scale, shift, mean, variance = args
+    return f"F.batch_norm({x}, {mean}, {variance}, {scale}, {shift}, eps={attrs['epsilon']!r})"
+
+
+def _pad(kind, args, attrs, outputs):
+    x, pads, value, axes = args
+    mode = {"CONSTANT": "constant", "EDGE": "replicate", "REFLECT": "reflect"}.get(attrs["mode"].name)
+    if mode is None:
+        raise ValueError("Pad supports constant, edge, and reflect modes")
+    if pads == "None":
+        pads = repr(attrs["pads"])
+    if axes == "None":
+        axes = repr(attrs["axes"])
+    if value == "None" and mode == "constant":
+        scalar = np.asarray(attrs["constant_value"]).item()
+        value = f"float({str(scalar)!r})"
+    return f"_pad({x}, {pads}, {value}, {axes}, mode={mode!r})"
+
+
+def _reshape(kind, args, attrs, outputs):
+    x, shape = args
+    if shape == "None":
+        if not attrs["shape"]:
+            raise ValueError("Reshape requires a shape")
+        shape = repr(attrs["shape"])
+    return f"_reshape({x}, {shape}, allow_zero={attrs['allow_zero']!r})"
+
+
+def _gather(kind, args, attrs, outputs):
+    x, indices = args
+    if indices == "None":
+        if not attrs["indices"]:
+            raise ValueError("Gather requires indices")
+        indices = f"torch.tensor({attrs['indices']!r}, device={x}.device, dtype=torch.long)"
+        indices += f".reshape({attrs['gathered_shape']!r})"
+    return f"_gather({x}, {indices}, axis={attrs['axis']!r})"
+
+
+def _resize(kind, args, attrs, outputs):
+    x, roi, scale, size = args
+    mode = attrs["interpolation_mode"].name
+    coordinate = attrs["coordinate_transformation_mode"].name
+    if roi != "None" or attrs["roi"] or (scale == "None") == (size == "None"):
+        raise ValueError("Resize requires exactly one scales or sizes tensor and no ROI")
+    if attrs["aspect_ratio"].name != "STRETCH" or attrs["padding_mode"].name != "EDGE":
+        raise ValueError("Resize requires stretch aspect ratio and edge padding")
+    if attrs["antialias"] or attrs["exclude_outside"]:
+        raise ValueError("Resize antialias and exclude_outside are unsupported")
+    if coordinate not in {"HALF_PIXEL", "ASYMMETRIC", "ALIGN_CORNERS"}:
+        raise ValueError(f"unsupported Resize coordinate mode {coordinate}")
+    if mode not in {"LINEAR", "FLOOR", "CEIL", "ROUND_PREFER_FLOOR", "ROUND_PREFER_CEIL"}:
+        raise ValueError(f"unsupported Resize interpolation {mode}")
+    if mode == "LINEAR" and coordinate == "ASYMMETRIC":
+        raise ValueError("linear Resize with asymmetric coordinates is unsupported")
+    return f"_resize({x}, {scale}, {size}, {attrs['axes']!r}, {mode!r}, {coordinate!r})"
+
+
+def _clip(kind, args, attrs, outputs):
+    x, lower, upper = args
+    if lower == "None":
+        lower = repr(attrs["min"])
+    else:
+        lower += ".item()"
+    if upper == "None":
+        upper = repr(attrs["max"])
+    else:
+        upper += ".item()"
+    return f"torch.clamp({x}, min={lower}, max={upper})"
+
+
+def _axes_call(kind, args, attrs, outputs):
+    x, axes = args
+    if axes == "None":
+        axes = repr(attrs["axes"])
+    return f"_axes_call({x}, {axes}, unsqueeze={kind == 'Unsqueeze'})"
+
+
 SPECIAL = {
+    "BatchNorm2D": _batch_norm,
+    "Clip": _clip,
+    "Conv1D": _conv,
+    "Conv3D": _conv,
+    "Gather": _gather,
+    "LogSoftmax": lambda k, a, p, o: f"torch.log_softmax({a[0]}, dim={p['axis']!r})",
+    "Mod": lambda k, a, p, o: f"torch.{'fmod' if p['fmod'] else 'remainder'}({', '.join(a)})",
+    "Pad": _pad,
+    "Reshape": _reshape,
+    "Resize": _resize,
+    "Shape": lambda k, a, p, o: (
+        f"torch.tensor({a[0]}.shape[{p['start']}:{p['end'] + 1 or ''}], "
+        f"dtype=torch.int64, device={a[0]}.device)"
+    ),
+    "Squeeze": _axes_call,
+    "Unsqueeze": _axes_call,
     "AvgPooling2D": _average_pool,
     "Cast": lambda k, a, p, o: f"{a[0]}.to(dtype=torch.{TORCH_DTYPES[p['target_type'].name]})",
     "Concat": lambda k, a, p, o: f"torch.cat([{', '.join(a)}], dim={p['axis']!r})",

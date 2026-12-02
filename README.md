@@ -59,19 +59,31 @@ activation = torch.relu(hidden)
 
 ## Implemented operators
 
+The exporter supports 66 Aidge operator types.
+
 | Aidge operators | Supported configurations |
 | --- | --- |
-| `Abs`, `Exp`, `Ln`, `Neg`, `Sigmoid`, `Sqrt`, `Tanh` | Elementwise operations. `Exp`, `Ln`, `Sigmoid`, `Sqrt`, and `Tanh` require floating-point inputs |
-| `Add`, `Div`, `Max`, `Min`, `Mul`, `Sub` | Elementwise operations. `Div` requires floating-point inputs |
+| `Abs`, `Ceil`, `Erf`, `Exp`, `Floor`, `Ln`, `Neg`, `Reciprocal`, `Sign`, `Sqrt` | Elementwise math. Transcendental operations expect floating-point inputs |
+| `Acos`, `Acosh`, `Asin`, `Asinh`, `Atan`, `Atanh`, `Cos`, `Cosh`, `Sin`, `Sinh`, `Tan`, `Tanh` | Elementwise trigonometric and hyperbolic functions |
+| `Add`, `Div`, `Max`, `Min`, `Mod`, `Mul`, `Pow`, `Sub` | Elementwise operations. `Div` requires floating point. `Mod` with `fmod=False` requires integer inputs |
+| `And`, `Equal`, `Greater`, `GreaterOrEqual`, `Less`, `LessOrEqual`, `Not`, `Where` | Logical, comparison, and selection operations |
 | `FC`, `MatMul` | Dense and matrix operations |
-| `Conv2D` | NCHW, with stride, dilation and optional bias |
+| `Conv1D`, `Conv2D`, `Conv3D` | Channels-first layouts, stride, dilation and optional bias |
+| `BatchNorm2D` | NCHW inference using stored running statistics |
 | `AvgPooling2D` | Floating-point NCHW, unit dilation, zero `ignore_pads` |
 | `MaxPooling2D` | NCHW, row-major indices in Aidge's full-input indexing convention |
-| `Concat`, `Flatten`, `Identity`, `Transpose` | Aidge axis and permutation conventions |
-| `LeakyReLU`, `ReLU`, `Softmax` | Activation functions, including configured slope or axis. `LeakyReLU` and `Softmax` require floating-point inputs |
-| `Cast` | Bool, float16/32/64, int8/16/32/64, uint8 |
+| `Clip` | Scalar bounds |
+| `Concat`, `Flatten`, `Identity`, `Squeeze`, `Transpose`, `Unsqueeze` | Aidge axis and permutation conventions |
+| `Gather` | Axis-based indexing with a linked indices tensor or indices and shape attributes |
+| `Pad` | Constant, edge, and reflect modes |
+| `Reshape`, `Shape` | Runtime dimensions, including Reshape dimensions copied from the input when specified as zero and `allow_zero=False` and Aidge's inclusive Shape end axis |
+| `Resize` | Sizes or scales, nearest rounding modes and linear spatial interpolation. Edge padding and stretch aspect ratio. Linear supports half-pixel and align-corners coordinates. Nearest also supports asymmetric coordinates |
+| `LeakyReLU`, `LogSoftmax`, `ReLU`, `Sigmoid`, `Softmax` | Activations with configured slope or axis where applicable |
+| `Cast` | Bool, float16/32/64, int8/16/32/64, uint8 and uint64 |
 | `Split` | Explicit section sizes in the operator attributes |
 | `Producer` | Materialized weights and constants |
+
+Resize currently rejects cubic interpolation, ROI, antialiasing and `exclude_outside`.
 
 `SUPPORTED_OPERATORS` exposes the operator names programmatically. The exporter raises `ExportError` with node context for unsupported operators or configurations it detects. The supported graph is feed-forward. Prepare ONNX imports and graph transformations in Aidge before export.
 

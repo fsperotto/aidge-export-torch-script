@@ -107,8 +107,8 @@ def test_validation_and_existing_files(tmp_path):
     directory.mkdir()
     notes = directory / "notes.txt"
     notes.write_text("keep")
-    unsupported = ai.GraphView().push(ai.Sin("unsupported sin"))
-    with pytest.raises(ExportError, match="Sin 'unsupported sin'.*unsupported"):
+    unsupported = ai.GraphView().push(ai.Round("unsupported round"))
+    with pytest.raises(ExportError, match="Round 'unsupported round'.*unsupported"):
         export(unsupported, directory)
     assert list(directory.iterdir()) == [notes]
 

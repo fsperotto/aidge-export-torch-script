@@ -53,7 +53,9 @@ def _as_tensor(value, torch):
     if hasattr(value, "to_backend") and value.backend not in ("", "cpu"):
         value = value.clone()
         value.to_backend("cpu")
-    return torch.from_numpy(np.array(value, copy=True, order="C"))
+    array = np.array(value, copy=True, order="C")
+    # Aidge buffer metadata may use platform-specific long/long-long dtype aliases.
+    return torch.from_numpy(array.view(np.dtype(array.dtype.name)))
 
 
 def _dtype(value):
@@ -76,7 +78,7 @@ def _plan(graph, torch):
     if not nodes or len(nodes) != len(graph.get_nodes()):
         raise ExportError("Expected a non-empty graph with a complete topological order")
 
-    used = {"self", "torch", "F", "math", "_max_pool2d"}
+    used = {"self", "torch", "F", "math", "float", "_max_pool2d", "_gather", "_pad", "_reshape", "_axes_call", "_resize"}
     names = {node: _name(node.name() or node.type().lower(), used) for node in nodes}
     input_ports = [
         (node, index) for node, index in map(_port, graph.get_ordered_inputs())
@@ -124,10 +126,14 @@ def _plan(graph, torch):
                 weights[f"tensor_{name}"] = _as_tensor(op.get_output(0), torch)
                 code = f"{name} = self.constants.tensor_{name}"
             else:
-                if kind in {"Conv2D", "AvgPooling2D", "MaxPooling2D"}:
+                layouts = {
+                    "Conv1D": "ncw", "Conv2D": "nchw", "Conv3D": "ncdhw",
+                    "AvgPooling2D": "nchw", "MaxPooling2D": "nchw", "BatchNorm2D": "nchw",
+                }
+                if kind in layouts:
                     tensor = op.get_input(0)
-                    if tensor is not None and tensor.dformat.name not in {"default", "nchw", "any"}:
-                        raise ValueError(f"expected NCHW data, got {tensor.dformat.name}")
+                    if tensor is not None and tensor.dformat.name not in {"default", layouts[kind], "any"}:
+                        raise ValueError(f"expected {layouts[kind].upper()} data, got {tensor.dformat.name}")
                 args = []
                 for i, port in enumerate(node.inputs()):
                     parent, index = _port(port)
@@ -142,6 +148,8 @@ def _plan(graph, torch):
                     else:
                         raise ValueError(f"unresolved connection at input {i}")
                     dtype = _dtype(op.get_input(i))
+                    if kind == "Mod" and dtype and dtype.startswith("float") and not op.attr.get_attr("fmod"):
+                        raise ValueError("Mod with fmod=False requires integer inputs")
                     if dtype is not None and kind in {
                         "AvgPooling2D", "Div", "Exp", "LeakyReLU", "Ln", "Sigmoid",
                         "Softmax", "Sqrt", "Tanh",
@@ -184,6 +192,7 @@ def export(graph, output_dir, *, example_inputs=None, default_device=None):
         results=results, output_comments=[_label(*port, "output") for port in output_ports],
         weights=weights,
         max_pool=pool_indices,
+        kinds={node.type() for node in nodes},
     )
     main = _TEMPLATES.get_template("runner.jinja").render(
         device=device, has_examples=example_inputs is not None,
