@@ -1,0 +1,1 @@
+recursive-include aidge_export_torch_script/templates *.jinja
