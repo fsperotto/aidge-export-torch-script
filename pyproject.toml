@@ -58,7 +58,7 @@ include = ["aidge_export_torch_script"]  # package names should match these glob
 namespaces = false # to disable scanning PEP 420 namespaces (true by default)
 
 [tool.setuptools.package-data]
-aidge_export_torch_script = ["templates/**/*.jinja"]
+aidge_export_torch_script = ["templates/*.jinja"]
  
 [tool.setuptools.exclude-package-data]
 aidge_export_torch_script = ["unit_tests*"] # exclude unit_tests which may be included as data

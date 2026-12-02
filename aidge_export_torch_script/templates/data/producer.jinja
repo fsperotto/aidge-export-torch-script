@@ -1,2 +1,0 @@
-#Producer {{name}}
-{{out_name|first()}} = torch.tensor(np.array({{data|string}}{% if dtype is defined %}, dtype=np.{{dtype}}{% endif %}))

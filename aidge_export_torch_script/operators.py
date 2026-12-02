@@ -1,304 +1,106 @@
-import os
-import numpy as np
-from pathlib import Path
-import inspect
-import aidge_core
-from aidge_core.export_utils import ExportNode, code_generation, generate_file
-from aidge_export_torch_script.utils import ROOT
-from aidge_export_torch_script import ExportLibTorchScript, ExportNodeTorch
+"""Translate Aidge operator attributes and ordered operands into Torch source."""
 
-# import torch
-# import torch.nn.functional as F
-
-##############################################
-
-AIDGE_TO_TORCH = {
-    # ----- unary math -----
+DIRECT = {
     "Abs": "torch.abs",
-    "Asin": "torch.asin",
-    "Atan": "torch.atan",
-    "Ceil": "torch.ceil",
-    "Cos": "torch.cos",
-    "Cosh": "torch.cosh",
-    "Erf": "torch.erf",
-    "Exp": "torch.exp",
-    "Floor": "torch.floor",
-    "Ln": "torch.log",
-    "Neg": "torch.neg",
-    "Reciprocal": "torch.reciprocal",
-    "Round": "torch.round",
-    "Sigmoid": "torch.sigmoid",
-    "Sin": "torch.sin",
-    "Sinh": "torch.sinh",
-    "Sqrt": "torch.sqrt",
-    "Tan": "torch.tan",
-    "Tanh": "torch.tanh",
-    # ----- binary arithmetic -----
     "Add": "torch.add",
-    "Sub": "torch.sub",
-    "Mul": "torch.mul",
     "Div": "torch.div",
-    "Pow": "torch.pow",
-    "Mod": "torch.remainder",
-    "Max": "torch.max",
-    "Min": "torch.min",
-    "Mean": "torch.mean",
-    "Avg": "torch.average",
-    "FC": "torch.nn.functional.linear",
-    # ----- logical / comparison -----
-    "And": "torch.logical_and",
-    "Not": "torch.logical_not",
-    "Equal": "torch.eq",
-    "Greater": "torch.gt",
-    "Less": "torch.lt",
-    "Where": "torch.where",
-    # ----- reductions -----
-    "ReduceSum": "torch.sum",
-    "ReduceMean": "torch.mean",
-    "ReduceMax": "torch.amax",
-    "ReduceMin": "torch.amin",
-    "Sum": "torch.sum",
-    # ----- tensor shape ops -----
-    "Reshape": "torch.reshape",
-    "Flatten": "torch.flatten",
-    "Squeeze": "torch.squeeze",
-    "Unsqueeze": "torch.unsqueeze",
-    "Transpose": "torch.transpose",
-    "Concat": "torch.cat",
-    "Stack": "torch.stack",
-    "Split": "torch.split",
-    "Tile": "torch.tile",
-    "Expand": "torch.expand",
-    # ----- indexing -----
-    "Gather": "torch.gather",
-    "Scatter": "torch.scatter",
-    "Select": "torch.select",
-    "NonZero": "torch.nonzero",
-    # ----- linear algebra -----
+    "Exp": "torch.exp",
+    "FC": "F.linear",
+    "Identity": None,
+    "Ln": "torch.log",
     "MatMul": "torch.matmul",
-    "TopK": "torch.topk",
-    "Range": "torch.arange",
-    # ----- activations -----
-    # "ReLU": ("torch.nn.functional.relu", {"inplace": False}),
-    "ReLU": "torch.nn.functional.relu",
-    "LeakyReLU": "torch.nn.functional.leaky_relu",
-    "Softmax": "torch.nn.functional.softmax",
-    "HardSigmoid": "torch.nn.functional.hardsigmoid",
-    # ----- pooling -----
-    "AvgPooling1D": "torch.nn.functional.avg_pool1d",
-    "AvgPooling2D": "torch.nn.functional.avg_pool2d",
-    "AvgPooling3D": "torch.nn.functional.avg_pool3d",
-    "MaxPooling1D": "torch.nn.functional.max_pool1d",
-    "MaxPooling2D": "torch.nn.functional.max_pool2d",
-    "MaxPooling3D": "torch.nn.functional.max_pool3d",
-    # ----- convolution -----
-    "Conv1D": "torch.nn.functional.conv1d",
-    "Conv2D": "torch.nn.functional.conv2d",
-    "Conv3D": "torch.nn.functional.conv3d",
-    "ConvTranspose1D": "torch.nn.functional.conv_transpose1d",
-    "ConvTranspose2D": "torch.nn.functional.conv_transpose2d",
-    "ConvTranspose3D": "torch.nn.functional.conv_transpose3d",
-    # ----- normalization -----
-    "BatchNorm2D": "torch.nn.functional.batch_norm",
-    "InstanceNorm": "torch.nn.functional.instance_norm",
-    "LayerNorm": "torch.nn.functional.layer_norm",
-    # ----- dropout -----
-    "Dropout": "torch.nn.functional.dropout",
-    # ----- misc -----
-    "Pad": "torch.nn.functional.pad",
-    "GridSample": "torch.nn.functional.grid_sample",
-    "OneHot": "torch.nn.functional.one_hot",
-    "RandomNormalLike": "torch.randn_like",
+    "Mul": "torch.mul",
+    "Neg": "torch.neg",
+    "ReLU": "torch.relu",
+    "Sigmoid": "torch.sigmoid",
+    "Sqrt": "torch.sqrt",
+    "Sub": "torch.sub",
+    "Tanh": "torch.tanh",
+}
+
+TORCH_DTYPES = {
+    "boolean": "bool",
+    "float16": "float16",
+    "float32": "float32",
+    "float64": "float64",
+    "int8": "int8",
+    "int16": "int16",
+    "int32": "int32",
+    "int64": "int64",
+    "uint8": "uint8",
 }
 
 
-######################################
-# FUNCTIONS FOR AUTO-REGISTER
-######################################
-
-"""
-def resolve_torch_op(name):
-
-    # explicit
-    if name in UNARY_OPS:
-        return UNARY_OPS[name]
-    if name in BINARY_OPS:
-        return BINARY_OPS[name]
-    if name in REDUCE_OPS:
-        return REDUCE_OPS[name]
-    if name in SHAPE_OPS:
-        return SHAPE_OPS[name]
-
-    lname = name.lower()
-
-    # torch.add etc.
-    if hasattr(torch, lname):
-        return (f"torch.{lname}", {})
-
-    # torch.nn.functional
-    if hasattr(F, lname):
-        return (f"torch.nn.functional.{lname}", {})
-
-    return None
-"""
+def _extreme(kind, args, attrs, outputs):
+    # Aidge Max/Min take a variable number of elementwise operands.
+    fn = "torch.maximum" if kind == "Max" else "torch.minimum"
+    value = args[0]
+    for other in args[1:]:
+        value = f"{fn}({value}, {other})"
+    return value
 
 
-class GenericTorchExport(ExportNodeTorch):
-    def __init__(self, node, aidge_op, torch_op, optional=None, mem_info=None):
-        super().__init__(node, mem_info=None)
-        self.attributes["aidge_operator"] = aidge_op
-        self.attributes["torch_operator"] = torch_op
-        if optional:
-            self.attributes["torch_optional_arguments"] = optional
-
-
-def make_exporter(aidge_op, torch_op, optional_params):
-
-    class _Exporter(GenericTorchExport):
-        def __init__(self, node, mem_info=None):
-            super().__init__(node, aidge_op, torch_op, optional_params, mem_info)
-
-    return _Exporter
-
-
-"""    
-def get_aidge_operator_classes(cls=aidge_core.Operator):
-    result = []
-    for sub in cls.__subclasses__():
-        if not inspect.isabstract(sub):
-            result.append(sub)
-        result.extend(get_aidge_operator_classes(sub))
-    return result
-
-
-def get_aidge_operator_names():
-    return [c.__name__ for c in get_aidge_operator_classes()]
-"""
-
-
-def auto_register_torch_exporters(verbose=True):
-
-    ops = AIDGE_TO_TORCH
-
-    registered = []
-    missing = []
-    fail = []
-
-    for aidge_op, torch_op in ops.items():
-
-        torch_op = ops[aidge_op]
-
-        if torch_op is None:
-            missing.append(aidge_op)
-            continue
-
-        optional_params = {}
-        cls = make_exporter(aidge_op, torch_op, optional_params)
-
-        try:
-            ExportLibTorchScript.register(
-                aidge_op,
-                aidge_core.ImplSpec(aidge_core.IOSpec(aidge_core.dtype.any)),
-            )(cls)
-            registered.append(aidge_op)
-        except:
-            fail.append(aidge_op)
-
-    if verbose:
-        print(f"[TorchExport] registered {len(registered)} ops")
-        print(f"[TorchExport] missing {len(missing)} ops")
-        print(f"[TorchExport] fail {len(fail)} ops")
-        if missing:
-            print("Missing:", missing)
-        if fail:
-            print("Fail:", fail)
-
-    return registered, missing, fail
-
-
-###############################################################
-
-
-def export_params(name: str, array: np.ndarray, filepath: str):
-
-    # Get directory name of the file
-    dirname = os.path.dirname(filepath)
-
-    # If directory doesn't exist, create it
-    if not os.path.exists(dirname):
-        os.makedirs(dirname)
-
-    generate_file(
-        filepath,
-        str(ROOT / "templates" / "data" / "parameters.jinja"),
-        name=name,
-        data_t=numpy_dtype2ctype(array.dtype),
-        values=array.tolist(),
+def _conv(kind, args, attrs, outputs):
+    return (
+        f"F.conv2d({', '.join(args)}, stride={attrs['stride_dims']!r}, "
+        f"dilation={attrs['dilation_dims']!r})"
     )
 
 
-##############################################
-############## Operators helper ##############
-##############################################
+def _pool(kind, args, attrs, outputs):
+    if len(outputs) == 2 and attrs["storage_order"]:
+        raise ValueError("column-major pooling indices are unsupported")
+    function = "_max_pool2d" if len(outputs) == 2 else "F.max_pool2d"
+    return (
+        f"{function}({args[0]}, {attrs['kernel_dims']!r}, "
+        f"stride={attrs['stride_dims']!r}, dilation={attrs['dilations']!r}, "
+        f"ceil_mode={attrs['ceil_mode']!r})"
+    )
 
 
-auto_register_torch_exporters()
+def _average_pool(kind, args, attrs, outputs):
+    if any(attrs["ignore_pads"]) or list(attrs["dilations"]) != [1, 1]:
+        raise ValueError("average pooling requires unit dilation and zero ignore_pads")
+    return (
+        f"F.avg_pool2d({args[0]}, {attrs['kernel_dims']!r}, "
+        f"stride={attrs['stride_dims']!r}, ceil_mode={attrs['ceil_mode']!r})"
+    )
 
 
-##############################################
+def _flatten(kind, args, attrs, outputs):
+    x = args[0]
+    axis = attrs["axis"]
+    split = str(axis) if axis >= 0 else f"{x}.ndim + ({axis})"
+    return f"{x}.reshape(math.prod({x}.shape[:{split}]), math.prod({x}.shape[{split}:]))"
 
 
-@ExportLibTorchScript.register(
-    "Producer", aidge_core.ImplSpec(aidge_core.IOSpec(aidge_core.dtype.any))
-)
-class ProducerTorch(ExportNodeTorch):
-    def __init__(self, node, mem_info=None):
-        super().__init__(node, mem_info=None)
-        self.attributes["data"] = np.array(self.operator.get_output(0)).tolist()
-        if self.operator.get_output(0).dtype is not None:
-            self.attributes["dtype"] = self.operator.get_output(0).dtype.name
-        self.forward_template = str(ROOT / "templates" / "data" / "producer.jinja")
+def _split(kind, args, attrs, outputs):
+    sizes = attrs["split"]
+    if args[1] != "None" or not sizes or len(sizes) != len(outputs):
+        raise ValueError("Split requires explicit section sizes in its attributes")
+    return f"torch.split({args[0]}, {sizes!r}, dim={attrs['axis']!r})"
 
 
-"""
-@ExportLibTorchScript.register("ReLU", aidge_core.ImplSpec(aidge_core.IOSpec(aidge_core.dtype.any)))
-class ReLUTorch(ExportNodeTorch):
-    def __init__(self, node, mem_info=None):
-        super().__init__(node, mem_info=None)
-        self.attributes["operator"] = "torch.nn.functional.relu"
-        self.attributes["optional"] = {'inplace':False}
+SPECIAL = {
+    "AvgPooling2D": _average_pool,
+    "Cast": lambda k, a, p, o: f"{a[0]}.to(dtype=torch.{TORCH_DTYPES[p['target_type'].name]})",
+    "Concat": lambda k, a, p, o: f"torch.cat([{', '.join(a)}], dim={p['axis']!r})",
+    "Conv2D": _conv,
+    "Flatten": _flatten,
+    "LeakyReLU": lambda k, a, p, o: f"F.leaky_relu({a[0]}, {p['negative_slope']!r})",
+    "Max": _extreme,
+    "MaxPooling2D": _pool,
+    "Min": _extreme,
+    "Softmax": lambda k, a, p, o: f"torch.softmax({a[0]}, dim={p['axis']!r})",
+    "Split": _split,
+    "Transpose": lambda k, a, p, o: f"{a[0]}.permute({p['output_dims_order']!r})",
+}
 
-@ExportLibTorchScript.register("Add", aidge_core.ImplSpec(aidge_core.IOSpec(aidge_core.dtype.any)))
-class AddTorch(ExportNodeTorch):
-    def __init__(self, node, mem_info=None):
-        super().__init__(node, mem_info=None)
-        self.attributes["operator"] = "torch.add"
-        self.attributes["optional"] = {"alpha":1.0}
+SUPPORTED_OPERATORS = tuple(sorted({"Producer", *DIRECT, *SPECIAL}))
 
-@ExportLibTorchScript.register("Sub", aidge_core.ImplSpec(aidge_core.IOSpec(aidge_core.dtype.any)))
-class SubTorch(ExportNodeTorch):
-    def __init__(self, node, mem_info=None):
-        super().__init__(node, mem_info=None)
-        self.attributes["operator"] = "torch.sub"
-        self.attributes["optional"] = {"alpha":1.0}
 
-@ExportLibTorchScript.register("Mul", aidge_core.ImplSpec(aidge_core.IOSpec(aidge_core.dtype.any)))
-class MulTorch(ExportNodeTorch):
-    def __init__(self, node, mem_info=None):
-        super().__init__(node, mem_info=None)
-        self.attributes["operator"] = "torch.mul"
-
-@ExportLibTorchScript.register("Div", aidge_core.ImplSpec(aidge_core.IOSpec(aidge_core.dtype.any)))
-class DivTorch(ExportNodeTorch):
-    def __init__(self, node, mem_info=None):
-        super().__init__(node, mem_info=None)
-        self.attributes["operator"] = "torch.div"
-        self.attributes["optional"] = {"rounding_mode":None}
-
-@ExportLibTorchScript.register("Max", aidge_core.ImplSpec(aidge_core.IOSpec(aidge_core.dtype.any)))
-class MaxTorch(ExportNodeTorch):
-    def __init__(self, node, mem_info=None):
-        super().__init__(node, mem_info=None)
-        self.attributes["operator"] = "torch.max"
-
-"""
+def expression(kind, args, attrs, outputs):
+    if kind in SPECIAL:
+        return SPECIAL[kind](kind, args, attrs, outputs)
+    function = DIRECT[kind]
+    return f"{function}({', '.join(args)})" if function else args[0]

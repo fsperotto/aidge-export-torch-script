@@ -1,0 +1,49 @@
+"""PyTorch model generated from an Aidge graph."""
+
+import math
+from pathlib import Path
+
+import torch
+from torch.nn import functional as F
+
+
+INPUT_NAMES = {{ inputs | list | repr }}
+INPUT_DTYPES = {{ input_dtypes | repr }}
+
+{% if max_pool %}
+
+
+def _max_pool2d(x, kernel_size, *, stride, dilation, ceil_mode):
+    values, indices = F.max_pool2d(
+        x, kernel_size, stride=stride, dilation=dilation,
+        ceil_mode=ceil_mode, return_indices=True,
+    )
+    # Aidge indices address the entire input tensor, including batch and channel.
+    planes = torch.arange(x.shape[0] * x.shape[1], device=x.device)
+    offsets = planes.reshape(x.shape[0], x.shape[1], 1, 1) * (x.shape[2] * x.shape[3])
+    return values, indices + offsets
+{% endif %}
+
+
+class Model(torch.nn.Module):
+{% if weights %}
+    def __init__(self):
+        super().__init__()
+        self.constants = torch.nn.Module()
+        path = Path(__file__).with_name("weights.pt")
+        tensors = torch.load(path, map_location="cpu", weights_only=True)
+        for name in {{ weights.keys() | list | repr }}:
+            self.constants.register_buffer(name, tensors[name])
+
+{% endif %}
+    def forward(self{% for name in inputs %}, {{ name }}{% endfor %}):
+{% for comment in input_comments %}
+        # Input {{ loop.index0 }}: {{ comment }} -> {{ (inputs | list)[loop.index0] }}
+{% endfor %}
+{% for line in lines %}
+        {{ line }}
+{% endfor %}
+{% for comment in output_comments %}
+        # Return {{ loop.index0 }}: {{ comment }}
+{% endfor %}
+        return ({{ results | join(", ") }}{% if results | length == 1 %},{% endif %})

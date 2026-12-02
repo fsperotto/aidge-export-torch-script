@@ -1,179 +1,153 @@
-import numpy as np
-import aidge_core as ai
-import aidge_onnx as aix
-
-# import aidge_export_torch_script
-# from aidge_export_torch_script import ExportLibTorchScript
-from aidge_export_torch_script import export
-from argparse import ArgumentParser
 import importlib.util
+import subprocess
 import sys
-from pathlib import Path
+
+import aidge_backend_cpu  # Registers Aidge's CPU kernels.
+import aidge_core as ai
+import numpy as np
+import pytest
 import torch
 
-#####################################
+from aidge_export_torch_script import ExportError, export
 
-# define corresponding datatypes
-np_dtype = np.float32
-ai_dtype = ai.dtype.float32
-torch_dtype = torch.float32
-str_dtype = "float32"
 
-#####################################
+def load_model(directory):
+    spec = importlib.util.spec_from_file_location("generated_model", directory / "model.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.Model().eval()
 
-# FUNCTION TO DEFINE:
-# given inputs x, y, constant c, return output z for:
-#
-# z = ReLU(max(((x + c) * c), ((y - c) / c))
-#
-# p = (x + c)     #elementwise sum
-# q = (y - c)     #elementwise subtraction
-# m = (p * c)     #elementwise multiplication
-# n = (q / c)     #elementwise division
-# w = max(m, n)   #elementwise max
-# z = ReLU(w)     #elementwise linear rectifier
 
-# CREATE NODES:
-# - Producer node
-c_np = np.array([3.0], dtype=np_dtype)
-c_ai = ai.Tensor(c_np)
-c = ai.Producer(c_ai, "c")
-# - Add node
-p = ai.Add("p")
-# - Sub node
-q = ai.Sub("q")
-# - Mul node
-m = ai.Mul("m")
-# - Div node
-n = ai.Sub("n")
-# - Max node
-w = ai.Max(2, "w")
-# - ReLU node
-z = ai.ReLU("z")
+def reference(graph, tensors):
+    outputs = ai.SequentialScheduler(graph).forward(
+        data=[ai.Tensor(tensor.contiguous().numpy().copy()) for tensor in tensors]
+    )
+    return tuple(torch.from_numpy(np.array(value)) for value in outputs)
 
-# CONNECT NODES:
-# - connect producer to the input nodes
-c.link_to(p, 0, 1)  # out_idx=0 and in_idx=1
-c.link_to(q, 0, 1)  # out_idx=0 and in_idx=1
-# - connect intermediate operations
-p.link_to(m)  # out_idx=0 and in_idx=0
-c.link_to(m)  # out_idx=0 and in_idx=1
-q.link_to(n)  # out_idx=0 and in_idx=0
-c.link_to(n)  # out_idx=0 and in_idx=1
-m.link_to(w)  # out_idx=0 and in_idx=0
-n.link_to(w)  # out_idx=0 and in_idx=1
-# - connect add result to the relu input: w.output[0] -> z.input[0]
-w.link_to(z)  # out_idx=0 and in_idx=0 by default
 
-# CREATE GRAPH:
-g = ai.GraphView().push(c, p, q, m, n, w, z)
+def assert_parity(graph, model, tensors):
+    with torch.inference_mode():
+        actual = model(*tensors)
+    torch.testing.assert_close(actual, reference(graph, tensors), rtol=1e-5, atol=1e-6)
 
-#####################################
-# ensure that nodes have names
 
-for i, node in enumerate(g.get_ordered_nodes()):
-    if not node.name():
-        node.set_name("node" + str(i))
+def test_branch_ports_names_and_standalone_runner(tmp_path):
+    constant = ai.Producer(ai.Tensor(np.array([2.0], dtype=np.float32)), "training")
+    add = ai.Add("branch-a")
+    sub = ai.Sub("branch_a")
+    constant.link_to(add, 0, 1)
+    constant.link_to(sub, 0, 0)
+    graph = ai.GraphView().push(constant, add, sub)
+    graph.set_ordered_inputs([ai.Port(sub, 1), ai.Port(add, 0)])
+    graph.set_ordered_outputs([ai.Port(add, 0), ai.Port(sub, 0)])
+    graph.compile("cpu", ai.dtype.float32, dims=[[2], [2]])
+    inputs = [torch.tensor([1.0, 3.0]), torch.tensor([4.0, 8.0])]
+    directory = export(graph, tmp_path / "export", example_inputs=inputs, default_device="cuda")
+    assert add.get_operator().backend() == "cpu"
+    source = (directory / "model.py").read_text()
+    assert "Aidge Add 'branch-a' output[0]" in source
+    assert "Aidge Sub 'branch_a' output[0]" in source
+    assert "Aidge Sub 'branch_a' input[1]" in source
+    assert "Aidge Producer 'training' output[0]" in source
+    assert_parity(graph, load_model(directory), inputs)
 
-#####################################
+    # Keep PyTorch's dependencies available without adding the Aidge installation.
+    check = """
+import importlib.abc
+import runpy
+import sys
 
-# print graph
-print()
-print(g)
-g.print()
+class BlockAidge(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.startswith('aidge'):
+            raise ImportError('Aidge is unavailable')
 
-#####################################
+sys.meta_path.insert(0, BlockAidge())
+sys.path.insert(0, sys.argv[1])
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+    output = tmp_path / "result.pt"
+    run = [sys.executable, "-c", check, str(directory), str(directory / "main.py")]
+    subprocess.run(run + ["--device", "cpu", "--output", str(output)], check=True, cwd=tmp_path)
+    torch.testing.assert_close(torch.load(output, weights_only=True), reference(graph, inputs))
+    torch.save(list(reversed(inputs)), tmp_path / "other.pt")
+    subprocess.run(
+        run + ["--device", "cpu", "--inputs", "other.pt", "--output", "result.pt"],
+        check=True, cwd=tmp_path,
+    )
+    torch.testing.assert_close(
+        torch.load(output, weights_only=True), reference(graph, list(reversed(inputs)))
+    )
+    if not torch.cuda.is_available():
+        failed = subprocess.run(run, capture_output=True, text=True, cwd=tmp_path)
+        assert failed.returncode == 2
+        assert "Selected CUDA device cuda is unavailable" in failed.stderr
 
-print("\ninputs:")
-inputs_ai = g.get_ordered_inputs()
-for item in inputs_ai:
-    print(item)
 
-print("\noutputs:")
-outputs_ai = g.get_ordered_outputs()
-for item in outputs_ai:
-    print(item)
+def test_split_output_ports_and_cast(tmp_path):
+    split = ai.Split(2, axis=-1, split=[1, 2], name="partition")
+    cast = ai.Cast(ai.dtype.int64, name="integer output")
+    split.link_to(cast, 1, 0)
+    graph = ai.GraphView().push(split, cast)
+    graph.set_ordered_outputs([ai.Port(cast, 0), ai.Port(split, 0)])
+    graph.compile("cpu", ai.dtype.float32, dims=[[1, 3]])
+    directory = export(graph, tmp_path / "export")
+    model = load_model(directory)
+    with torch.inference_mode():
+        outputs = model(torch.tensor([[1.0, 2.0, 3.0]]))
+    torch.testing.assert_close(outputs, (torch.tensor([[2, 3]]), torch.tensor([[1.0]])))
+    assert "Aidge Split 'partition' output[1] -> partition_out_1" in (
+        directory / "model.py"
+    ).read_text()
 
-print("\n")
-aix.native_coverage_report(g)
 
-#####################################
+def test_validation_and_existing_files(tmp_path):
+    directory = tmp_path / "export"
+    directory.mkdir()
+    notes = directory / "notes.txt"
+    notes.write_text("keep")
+    unsupported = ai.GraphView().push(ai.Sin("unsupported sin"))
+    with pytest.raises(ExportError, match="Sin 'unsupported sin'.*unsupported"):
+        export(unsupported, directory)
+    assert list(directory.iterdir()) == [notes]
 
-# parse arguments
-parser = ArgumentParser()
-parser.add_argument("v", type=float, nargs="*", default=[1.0, 2.0])
-args = parser.parse_args()
-vx, vy = args.v
+    graph = ai.GraphView().push(ai.ReLU("class\nname"))
+    export(graph, directory)
+    model = directory / "model.py"
+    previous = model.read_text()
+    assert repr("class\nname") in previous
+    with pytest.raises(ExportError, match="already contains"):
+        export(graph, directory)
+    assert model.read_text() == previous
+    assert notes.read_text() == "keep"
 
-x_np = np.array([vx], dtype=np_dtype)
-y_np = np.array([vy], dtype=np_dtype)
 
-inputs_np = [x_np, y_np]
-input_dims = [list(x_np.shape), list(y_np.shape)]
-
-#####################################
-
-backend = "cpu"
-device = 0  # 'cpu'
-
-g.compile(backend=backend, datatype=ai_dtype, device=device, dims=input_dims)
-# g.set_backend(backend)
-# g.set_datatype(ai_dtype)
-# g.forward_dtype(ai_dtype)
-# g.forward_dims(input_dims, allow_data_dependency=False)
-
-# create scheduler
-scheduler = ai.SequentialScheduler(g)
-
-#####################################
-
-inputs_ai = [ai.Tensor(v) for v in inputs_np]
-
-print("\ninference")
-result_ai = scheduler.forward(data=inputs_ai)
-
-print("* aidge backend cpu inference result:")
-print(result_ai)
-# for node, out_idx in outputs_ai:
-#    print(node.get_operator().get_output(out_idx))
-
-#####################################
-
-backend = "export_torch_script"
-g.set_backend(backend)
-
-export_folder_path = "export_output_" + Path(__file__).stem
-forward_script_filename = "forward.py"
-
-export(
-    graph=g,
-    export_folder_path=export_folder_path,
-    forward_script_filename=forward_script_filename,
-    default_input_values=[v.tolist() for v in inputs_np],
-    input_dtype=str_dtype,
+@pytest.mark.parametrize(
+    ("node", "inputs"),
+    [
+        (ai.Abs(), [[-1.0, 2.0]]),
+        (ai.Div(), [[0.5, 1.0], [2.0, 4.0]]),
+        (ai.Exp(), [[0.5, 1.0]]),
+        (ai.Identity(), [[0.5, 1.0]]),
+        (ai.LeakyReLU(0.2), [[-1.0, 2.0]]),
+        (ai.Ln(), [[0.5, 1.0]]),
+        (ai.MatMul(), [[[1.0, 2.0]], [[2.0], [3.0]]]),
+        (ai.Max(2), [[0.5, 1.0], [2.0, 0.3]]),
+        (ai.Min(2), [[0.5, 1.0], [2.0, 0.3]]),
+        (ai.Mul(), [[0.5, 1.0], [2.0, 0.3]]),
+        (ai.Neg(), [[0.5, 1.0]]),
+        (ai.Sigmoid(), [[0.5, 1.0]]),
+        (ai.Softmax(-1), [[0.5, 1.0]]),
+        (ai.Sqrt(), [[0.5, 1.0]]),
+        (ai.Tanh(), [[0.5, 1.0]]),
+        (ai.Concat(2, 1), [[[0.5, 1.0]], [[2.0]]]),
+        (ai.Transpose([1, 0]), [[[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]]),
+        (ai.AvgPooling2D([2, 2]), [[[[[1.0, 2.0], [3.0, 4.0]]]]]),
+    ],
 )
-
-print()
-print("DONE!")
-print()
-print("python script exported to", export_folder_path)
-print(
-    " - you can run it calling: python",
-    export_folder_path + "/" + forward_script_filename,
-)
-print()
-
-#####################################
-
-module_path = Path(export_folder_path + "/" + forward_script_filename)
-module_name = module_path.stem
-module_spec = importlib.util.spec_from_file_location(module_name, module_path)
-module = importlib.util.module_from_spec(module_spec)
-sys.modules[module_name] = module
-module_spec.loader.exec_module(module)
-
-inputs_torch = [torch.tensor(v, dtype=torch_dtype) for v in inputs_np]
-
-result_module = module.forward(*inputs_torch)
-print("* exported torch script inference result:")
-print(result_module)
+def test_operator_parity(tmp_path, node, inputs):
+    graph = ai.GraphView().push(node)
+    tensors = [torch.tensor(value, dtype=torch.float32) for value in inputs]
+    graph.compile("cpu", ai.dtype.float32, dims=[list(tensor.shape) for tensor in tensors])
+    assert_parity(graph, load_model(export(graph, tmp_path / "export")), tensors)

@@ -1,0 +1,63 @@
+"""Run inference with the generated PyTorch model."""
+
+import argparse
+from pathlib import Path
+
+import torch
+
+from model import INPUT_DTYPES, INPUT_NAMES, Model
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--device", default={{ device | repr }})
+    parser.add_argument("--inputs", type=Path, help="Torch file containing ordered input tensors")
+    parser.add_argument("--output", type=Path, help="Save the ordered output tensors")
+    parser.add_argument("--compile", action="store_true", help="Enable torch.compile")
+    args = parser.parse_args()
+    try:
+        device = torch.device(args.device)
+    except (RuntimeError, ValueError) as error:
+        parser.error(str(error))
+    if device.type not in ("cpu", "cuda"):
+        parser.error(f"Unsupported device {device}")
+    if device.type == "cuda" and (
+        not torch.cuda.is_available()
+        or (device.index is not None and device.index >= torch.cuda.device_count())
+    ):
+        parser.error(f"Selected CUDA device {device} is unavailable")
+
+    if args.inputs is not None:
+        path = args.inputs
+{% if has_examples %}
+    else:
+        path = Path(__file__).with_name("example_inputs.pt")
+{% else %}
+    elif INPUT_NAMES:
+        parser.error("Provide --inputs. This export has no bundled example inputs.")
+    else:
+        path = None
+{% endif %}
+    inputs = torch.load(path, map_location="cpu", weights_only=True) if path else []
+    if not isinstance(inputs, (list, tuple)) or len(inputs) != len(INPUT_NAMES):
+        parser.error(f"Expected a sequence of {len(INPUT_NAMES)} input tensors")
+    for value, name, dtype in zip(inputs, INPUT_NAMES, INPUT_DTYPES):
+        if not isinstance(value, torch.Tensor):
+            parser.error(f"{name} must be a tensor")
+        if dtype is not None and value.dtype != getattr(torch, dtype):
+            parser.error(f"{name} expects torch.{dtype}, got {value.dtype}")
+
+    model = Model().to(device).eval()
+    inputs = [value.to(device) for value in inputs]
+    if args.compile:
+        model = torch.compile(model)
+    with torch.inference_mode():
+        outputs = model(*inputs)
+    if args.output is None:
+        print(outputs)
+    else:
+        torch.save(tuple(value.cpu() for value in outputs), args.output)
+
+
+if __name__ == "__main__":
+    main()

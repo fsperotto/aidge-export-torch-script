@@ -4,13 +4,14 @@
 
 Generate readable Python source from an Aidge `GraphView`. The output is an ordinary PyTorch model that applications can import and a command-line runner for standalone inference. The generated artifact runs with Python and PyTorch alone. Aidge is needed on the export side.
 
-These directives describe the intended refactor. The existing `forward.py` generator, operator mappings, templates, and examples are the starting point.
+Keep `README.md` and the operator registry in sync as export coverage grows.
 
 ## Export pipeline
 
 - Keep a graph-first public API. Aim for `aidge_export_torch_script.export(graph, output_dir, *, example_inputs=None, default_device=None)`. Keep ONNX loading and application-specific preprocessing in the caller or example. Check existing callers before changing the prototype API and document any migration.
 - Use the C++ exporter's division of responsibilities: graph preparation, operator mapping, source generation, and application composition. Walk the supported feed-forward graph in deterministic topological order, use PyTorch's runtime allocation and shape propagation, and keep the first implementation independent of hardware deployment, static memory planning, and the C++ project generator. Consider `ExportConfig` and `ExportArtifact` integration when there is a concrete common CLI or deployment use case.
 - Preserve graph input and output order, ordered operands, and node output ports, including branching, shared values, and multi-output operators. Generate stable, collision-free Python identifiers and keep their relationship to the Aidge node names visible. Avoid timestamps and absolute build paths in generated source.
+- In generated `model.py`, annotate each emitted node with its original Aidge name, operator type, and output port. Also annotate the original graph ports behind the arguments and return values. Keep the original name visible even when the Python identifier must change.
 - Resolve graph metadata and operator support before writing the artifact. Use read-only inspection where possible. If export dispatch requires a backend change or graph rewrite, work on a copy. Preserve the caller's graph, including its backend settings and tensor state.
 - Keep a small, explicit operator registry. Use a table for direct equivalents and dedicated emitters for operators that need attribute, input, or output translation. Match Aidge semantics for axis conventions, padding, layouts, broadcasting, explicit casts, and result dtypes. A matching operator name alone is insufficient to establish equivalence.
 - Fail at export time for unsupported operators, attributes, dtypes, graph structures, or unresolved connections. Include the node name, operator type, and reason in the error. Validate and render before publishing so failure cannot leave a partial export that looks runnable. Preserve unrelated files in the destination.
